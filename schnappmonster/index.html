@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Schnappmonster – deine Hand ist das Monster</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #160b2e; color: #fff;
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  video { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+
+  .hud { position: fixed; left: 0; right: 0; top: 0; display: flex; justify-content: space-between; align-items: flex-start;
+    padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 0 calc(16px + env(safe-area-inset-left));
+    pointer-events: none; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+  .score { font-size: 34px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .score small { display: block; font-size: 12px; font-weight: 600; opacity: .75; margin-top: 4px; letter-spacing: .04em; }
+  .hearts { font-size: 26px; letter-spacing: 2px; }
+  .badge { position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    background: #ffd23f; color: #3a2500; font-weight: 800; padding: 10px 18px; border-radius: 999px; white-space: nowrap;
+    box-shadow: 0 6px 20px rgba(0,0,0,.4); animation: pulse .8s infinite alternate; pointer-events: none; }
+  .badge[hidden] { display: none; }
+  @keyframes pulse { to { transform: translateX(-50%) scale(1.08); } }
+
+  .msg { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; width: min(88vw, 460px);
+    pointer-events: none; text-shadow: 0 2px 10px rgba(0,0,0,.75); }
+  .msg[hidden] { display: none; }
+  .msg h2 { margin: 0 0 8px; font-size: 34px; font-weight: 800; }
+  .msg p { margin: 0; font-size: 18px; font-weight: 600; }
+  .dots { font-size: 30px; margin-top: 10px; letter-spacing: 6px; }
+
+  .start { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px;
+    background: radial-gradient(circle at 50% 35%, #4c1d95, #160b2e 70%); overflow: auto; }
+  .start[hidden] { display: none; }
+  .start .logo { font-size: 84px; line-height: 1; }
+  .start h1 { margin: 8px 0 6px; font-size: 36px; font-weight: 800; }
+  .start p { margin: 0 auto 18px; max-width: 380px; opacity: .85; }
+  .how { list-style: none; padding: 0; margin: 0 auto 22px; max-width: 340px; text-align: left; display: grid; gap: 10px; }
+  .how li { display: flex; gap: 12px; align-items: center; background: rgba(255,255,255,.08); border-radius: 12px; padding: 10px 14px; }
+  .how b { font-size: 26px; flex: none; width: 34px; text-align: center; }
+  button { font: inherit; font-size: 20px; font-weight: 800; color: #3a2500; background: #ffd23f; border: 0; border-radius: 14px;
+    padding: 14px 30px; cursor: pointer; box-shadow: 0 6px 0 #c79a00; }
+  button:active { transform: translateY(3px); box-shadow: 0 3px 0 #c79a00; }
+  button:disabled { opacity: .6; }
+  .note { font-size: 12px; opacity: .6; margin-top: 16px !important; }
+</style>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<canvas id="c"></canvas>
+
+<div class="hud" id="hud" hidden>
+  <div class="score"><span id="score">0</span><small>REKORD <span id="best">0</span></small></div>
+  <div class="hearts" id="hearts"></div>
+</div>
+<div class="badge" id="badge" hidden>⭐ Rülpser bereit – mach eine Faust! ✊</div>
+<div class="msg" id="msg" hidden><h2 id="msgTitle"></h2><p id="msgText"></p><div class="dots" id="dots"></div></div>
+
+<div class="start" id="start">
+  <div>
+    <div class="logo">😋</div>
+    <h1>Schnappmonster</h1>
+    <p>Deine Hand wird zum hungrigen Monster. Halte sie wie eine Handpuppe in die Kamera.</p>
+    <ul class="how">
+      <li><b>🖐️</b><span>Hand bewegen – das Monster folgt dir</span></li>
+      <li><b>👌</b><span>Daumen und Finger auf und zu – das Monster schnappt</span></li>
+      <li><b>🍕</b><span>Leckeres fressen, 🧦 🥦 🧼 lieber nicht</span></li>
+      <li><b>💣</b><span>Bomben ausweichen!</span></li>
+      <li><b>✊</b><span>Stern gefressen? Faust = Riesenrülpser</span></li>
+    </ul>
+    <button id="startBtn">Kamera an &amp; los!</button>
+    <p class="note" id="note">Das Kamerabild bleibt auf deinem Gerät.</p>
+  </div>
+</div>
+
+<script>
+const LIB = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const GOOD = ["🍕","🍩","🍔","🍓","🍪","🌮","🍦","🥨","🍉","🧁","🍟","🥞"];
+const BAD = ["🧦","🥦","🧼"];
+const YUM = ["Mampf!","Lecker!","Schmatz!","Nomnom!","Mjam!"];
+const YUCK = { "🧦": "Igitt, Socke!", "🥦": "Bäh, Brokkoli!", "🧼": "Pfui, Seife!" };
+
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("c"), ctx = canvas.getContext("2d");
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  mon.R = clamp(Math.min(W, H) * 0.15, 48, 110);
+}
+
+/* ---------- Zustand ---------- */
+const mon = { x: 0, y: 0, R: 60, open: 0, wasOpen: false, seen: 0, sick: 0, squash: 0, fist: false, blink: 0 };
+let state = "start";           // start | wait | play | over
+let items = [], parts = [], pops = [], rings = [];
+let score = 0, lives = 3, charge = 0, combo = 0, elapsed = 0, spawnIn = 0, chompsToGo = 3, overAt = 0, shake = 0;
+let best = 0; try { best = +localStorage.getItem("schnappmonster:best") || 0; } catch {}
+let handLm = null, lastVT = -1, lastTs = 0, audio = null;
+
+/* ---------- Ton ---------- */
+function tone(type, f0, f1, dur, vol = .2, delay = 0) {
+  if (!audio) return;
+  const t = audio.currentTime + delay, o = audio.createOscillator(), g = audio.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .01); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur + .02);
+}
+const sfx = {
+  chomp: () => { tone("square", 300, 120, .07, .12); },
+  yum: () => { tone("triangle", 520, 880, .12, .2); tone("triangle", 780, 1200, .1, .15, .08); },
+  yuck: () => { tone("sawtooth", 300, 70, .45, .2); },
+  boom: () => { tone("sawtooth", 160, 30, .5, .3); tone("square", 90, 25, .5, .25); },
+  star: () => { [660, 880, 1100, 1320].forEach((f, i) => tone("triangle", f, f * 1.02, .12, .18, i * .07)); },
+  burp: () => { tone("sawtooth", 130, 45, .8, .32); tone("square", 65, 38, .8, .2); tone("sawtooth", 180, 60, .25, .15, .1); },
+  over: () => { [440, 370, 310, 220].forEach((f, i) => tone("triangle", f, f * .97, .22, .2, i * .18)); },
+};
+
+/* ---------- Anzeige ---------- */
+function hud() {
+  $("score").textContent = score; $("best").textContent = best;
+  $("hearts").textContent = "❤️".repeat(lives) + "🖤".repeat(Math.max(0, 3 - lives));
+  $("badge").hidden = !(state === "play" && charge > 0);
+}
+function message(title, text, dots) {
+  $("msg").hidden = !title;
+  $("msgTitle").textContent = title || ""; $("msgText").textContent = text || "";
+  $("dots").textContent = dots == null ? "" : "🟡".repeat(3 - dots) + "⚪".repeat(dots);
+}
+function pop(x, y, text, color = "#fff") { pops.push({ x, y, text, color, life: 1 }); }
+function crumbs(x, y, color, n = 10) {
+  for (let i = 0; i < n; i++) parts.push({ x, y, vx: rnd(-220, 220), vy: rnd(-320, -60), r: rnd(3, 7), color, life: rnd(.4, .9) });
+}
+
+/* ---------- Spielablauf ---------- */
+function toWait() { state = "wait"; chompsToGo = 3; items = []; message("Bereit?", "Schnapp 3× mit der Hand zu, um zu starten", 3); hud(); }
+function toPlay() { state = "play"; score = 0; lives = 3; charge = 0; combo = 0; elapsed = 0; spawnIn = .6; items = []; message(); hud(); }
+function toOver() {
+  state = "over"; overAt = performance.now(); chompsToGo = 3; sfx.over();
+  const rec = score > best; if (rec) { best = score; try { localStorage.setItem("schnappmonster:best", best); } catch {} }
+  message(rec ? "Neuer Rekord: " + score + "! 🎉" : "Satt! " + score + " Punkte", "Schnapp 3× zu für eine neue Runde", 3); hud();
+}
+function spawn() {
+  const d = clamp(elapsed / 75, 0, 1);               // Schwierigkeit 0..1
+  const r = Math.random();
+  let kind = "good", e;
+  if (r < .05 && charge === 0) { kind = "star"; e = "⭐"; }
+  else if (r < .05 + lerp(.1, .2, d)) { kind = "bomb"; e = "💣"; }
+  else if (r < .05 + lerp(.1, .2, d) + lerp(.14, .24, d)) { kind = "bad"; e = pick(BAD); }
+  else e = pick(GOOD);
+  const size = mon.R * .9;
+  items.push({ kind, e, size, x: rnd(size, W - size), y: -size, vy: H * lerp(.2, .46, d) * rnd(.85, 1.2),
+    sway: rnd(0, 6.28), swayAmp: rnd(0, W * .06), rot: rnd(-.4, .4), vr: rnd(-1.5, 1.5), vx: 0 });
+  spawnIn = lerp(1.05, .42, d) * rnd(.75, 1.25);
+}
+function hurt(text, x, y) {
+  lives--; combo = 0; mon.sick = 1.2; shake = .35; pop(x, y, text, "#b6ff6b");
+  if (navigator.vibrate) navigator.vibrate(120);
+  if (lives <= 0) toOver(); else hud();
+}
+function chomp() {
+  mon.squash = .18; sfx.chomp();
+  if (state === "wait" || (state === "over" && performance.now() - overAt > 1200)) {
+    chompsToGo--; $("dots").textContent = "🟡".repeat(3 - chompsToGo) + "⚪".repeat(chompsToGo);
+    if (chompsToGo <= 0) toPlay();
+    return;
+  }
+  if (state !== "play") return;
+  const mouth = { x: mon.x, y: mon.y + mon.R * .25 };
+  let ate = false;
+  for (const it of items) {
+    if (it.dead || it.kind === "bomb" || dist(it, mouth) > mon.R * .95) continue;
+    it.dead = true; ate = true;
+    if (it.kind === "good") {
+      combo++; const pts = combo >= 8 ? 3 : combo >= 4 ? 2 : 1; score += pts;
+      pop(it.x, it.y - 20, (pts > 1 ? "+" + pts + " " : "") + pick(YUM), "#ffe27a"); crumbs(it.x, it.y, "#ffcf6b"); sfx.yum();
+    } else if (it.kind === "star") {
+      charge = 1; score += 2; pop(it.x, it.y - 20, "Rülpser geladen!", "#ffd23f"); crumbs(it.x, it.y, "#ffd23f", 16); sfx.star();
+    } else { sfx.yuck(); crumbs(it.x, it.y, "#9be15d"); hurt(YUCK[it.e] || "Igitt!", it.x, it.y - 20); if (state !== "play") return; }
+  }
+  if (ate) hud();
+}
+function burp() {
+  charge = 0; sfx.burp(); shake = .5; mon.squash = -.25;
+  rings.push({ x: mon.x, y: mon.y, r: mon.R, life: 1 });
+  pop(mon.x, mon.y - mon.R * 1.4, "RÜÜÜLPS!", "#ffd23f");
+  for (const it of items) {
+    if (it.dead) continue;
+    if (it.kind === "bad" || it.kind === "bomb") { it.dead = true; score++; crumbs(it.x, it.y, "#fff", 8); }
+    else { const a = Math.atan2(it.y - mon.y, it.x - mon.x); it.vx = Math.cos(a) * 120; }
+  }
+  if (navigator.vibrate) navigator.vibrate([60, 40, 160]);
+  hud();
+}
+
+/* ---------- Hand lesen ---------- */
+function cover() { const vw = video.videoWidth || 4, vh = video.videoHeight || 3, s = Math.max(W / vw, H / vh);
+  return { vw, vh, s, ox: (W - vw * s) / 2, oy: (H - vh * s) / 2 }; }
+function readHand(now) {
+  let h = null;
+  if (window.__fake) { const f = window.__fake; h = { x: f.x * W, y: f.y * H, open: f.open, fist: !!f.fist }; }
+  else if (handLm && video.readyState >= 2 && video.currentTime !== lastVT) {
+    lastVT = video.currentTime;
+    const ts = Math.max(now, lastTs + 1); lastTs = ts;
+    let res; try { res = handLm.detectForVideo(video, ts); } catch (e) { console.error(e); }
+    const lm = res && res.landmarks && res.landmarks[0];
+    if (lm) {
+      const c = cover(), P = i => ({ x: W - (lm[i].x * c.vw * c.s + c.ox), y: lm[i].y * c.vh * c.s + c.oy });
+      const w = P(0), m = P(9), th = P(4), a = P(8), b = P(12), tips = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const palm = dist(w, m) || 1;
+      const curl = (dist(b, w) + dist(P(16), w) + dist(P(20), w)) / 3 / palm;
+      h = { x: (th.x + tips.x + 2 * m.x) / 4, y: (th.y + tips.y + 2 * m.y) / 4,
+            open: clamp((dist(th, tips) / palm - .35) / .8, 0, 1), fist: curl < 1.15 };
+    } else return;
+  } else return;
+
+  mon.seen = now;
+  mon.x = lerp(mon.x, clamp(h.x, mon.R * .6, W - mon.R * .6), .55);
+  mon.y = lerp(mon.y, clamp(h.y, mon.R * .6, H - mon.R * .6), .55);
+  mon.open = lerp(mon.open, h.open, .65);
+  if (mon.open > .5) mon.wasOpen = true;
+  if (mon.wasOpen && mon.open < .24) { mon.wasOpen = false; chomp(); }
+  if (h.fist && !mon.fist && state === "play" && charge > 0) burp();
+  mon.fist = h.fist;
+}
+
+/* ---------- Simulation ---------- */
+function update(dt, now) {
+  mon.sick = Math.max(0, mon.sick - dt); shake = Math.max(0, shake - dt);
+  mon.squash = lerp(mon.squash, 0, Math.min(1, dt * 10));
+  if (state === "play") {
+    elapsed += dt; spawnIn -= dt; if (spawnIn <= 0) spawn();
+    for (const it of items) {
+      it.y += it.vy * dt; it.sway += dt * 2; it.x += (Math.cos(it.sway) * it.swayAmp + it.vx) * dt; it.rot += it.vr * dt;
+      if (it.y > H + it.size) { it.dead = true; if (it.kind === "good") combo = 0; }
+      if (!it.dead && it.kind === "bomb" && now - mon.seen < 600 && dist(it, mon) < mon.R * .85 + it.size * .3) {
+        it.dead = true; sfx.boom(); crumbs(it.x, it.y, "#ff7847", 22); rings.push({ x: it.x, y: it.y, r: 10, life: .6, red: true });
+        hurt("BUMM!", it.x, it.y - 20);
+      }
+    }
+    items = items.filter(i => !i.dead);
+  }
+  for (const p of parts) { p.vy += 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+  for (const p of pops) { p.y -= 60 * dt; p.life -= dt * .9; }
+  pops = pops.filter(p => p.life > 0);
+  for (const r of rings) { r.r += Math.max(W, H) * 1.4 * dt; r.life -= dt * 1.3; }
+  rings = rings.filter(r => r.life > 0);
+}
+
+/* ---------- Zeichnen ---------- */
+function drawMonster(t, awake) {
+  const R = mon.R, open = awake ? mon.open : 0, sick = mon.sick > 0;
+  ctx.save(); ctx.translate(mon.x, mon.y);
+  const wob = Math.sin(t * 5) * .025;
+  ctx.scale(1 + wob + mon.squash, 1 - wob - mon.squash);
+  if (sick) ctx.rotate(Math.sin(t * 40) * .06);
+  const body = sick ? "#84cc16" : "#8b5cf6", dark = sick ? "#4d7c0f" : "#5b21b6";
+
+  // Schatten
+  ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.beginPath(); ctx.ellipse(0, R * 1.08, R * .8, R * .14, 0, 0, 7); ctx.fill();
+  // Hörner
+  ctx.fillStyle = "#ffd23f";
+  for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(s * R * .35, -R * .85); ctx.quadraticCurveTo(s * R * .75, -R * 1.5, s * R * .82, -R * 1.2);
+    ctx.quadraticCurveTo(s * R * .72, -R * .95, s * R * .7, -R * .62); ctx.closePath(); ctx.fill(); }
+  // Zotteliger Körper
+  ctx.fillStyle = body; ctx.beginPath();
+  const n = 26;
+  for (let i = 0; i <= n; i++) {
+    const a = i / n * Math.PI * 2, r = R * (1 + (i % 2 ? .07 : 0) + Math.sin(t * 4 + i) * .012);
+    const x = Math.cos(a) * r, y = Math.sin(a) * r;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.lineWidth = R * .05; ctx.strokeStyle = dark; ctx.lineJoin = "round"; ctx.stroke();
+
+  // Maul
+  const my = R * .28, mw = R * .62, mh = R * (.06 + .52 * open);
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(0, my, mw, mh, 0, 0, 7); ctx.fillStyle = "#3b0a2a"; ctx.fill(); ctx.clip();
+  ctx.fillStyle = "#ff6b9d"; ctx.beginPath(); ctx.ellipse(0, my + mh * .75, mw * .55, mh * .6, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#fff";
+  const th = Math.min(mh * .5, R * .16), tw = mw * 2 / 6;
+  for (let i = 0; i < 6; i++) { const x = -mw + i * tw;
+    ctx.beginPath(); ctx.moveTo(x, my - mh - 2); ctx.lineTo(x + tw / 2, my - mh + th + (i % 2 ? 0 : th * .3)); ctx.lineTo(x + tw, my - mh - 2); ctx.fill(); }
+  for (let i = 0; i < 4; i++) { const x = -mw * .66 + i * tw;
+    ctx.beginPath(); ctx.moveTo(x, my + mh + 2); ctx.lineTo(x + tw / 2, my + mh - th * .8); ctx.lineTo(x + tw, my + mh + 2); ctx.fill(); }
+  ctx.restore();
+  ctx.lineWidth = R * .04; ctx.strokeStyle = dark; ctx.beginPath(); ctx.ellipse(0, my, mw, mh, 0, 0, 7); ctx.stroke();
+
+  // Augen
+  let tx = 0, ty = 0, bd = Infinity;
+  for (const it of items) { const d = dist(it, mon); if (d < bd) { bd = d; tx = it.x - mon.x; ty = it.y - mon.y; } }
+  const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl; if (bd === Infinity) { tx = 0; ty = 0; }
+  const blink = awake && (t % 3.4) < .12;
+  for (const s of [-1, 1]) {
+    const ex = s * R * .36, ey = -R * .38, er = R * .25;
+    if (!awake || blink) { ctx.lineWidth = R * .06; ctx.strokeStyle = dark; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(ex, ey, er * .7, .15 * Math.PI, .85 * Math.PI); ctx.stroke(); continue; }
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(ex, ey, er, 0, 7); ctx.fill(); ctx.lineWidth = R * .035; ctx.strokeStyle = dark; ctx.stroke();
+    ctx.fillStyle = "#1a1033";
+    if (sick) { ctx.lineWidth = R * .05; ctx.strokeStyle = "#1a1033"; const q = er * .45;
+      ctx.beginPath(); ctx.moveTo(ex - q, ey - q); ctx.lineTo(ex + q, ey + q); ctx.moveTo(ex + q, ey - q); ctx.lineTo(ex - q, ey + q); ctx.stroke(); }
+    else { ctx.beginPath(); ctx.arc(ex + tx * er * .42, ey + ty * er * .42, er * .48, 0, 7); ctx.fill();
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(ex + tx * er * .42 - er * .15, ey + ty * er * .42 - er * .15, er * .14, 0, 7); ctx.fill(); }
+  }
+  ctx.restore();
+  if (!awake) { ctx.font = `800 ${R * .45}px system-ui`; ctx.fillStyle = "#fff"; ctx.textAlign = "left";
+    ctx.fillText("z", mon.x + R * .8, mon.y - R * .9 + Math.sin(t * 2) * 6); ctx.fillText("Z", mon.x + R * 1.05, mon.y - R * 1.3 + Math.sin(t * 2 + 1) * 6); }
+}
+
+function draw(now) {
+  const t = now / 1000, awake = now - mon.seen < 700;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (shake > 0) ctx.translate(rnd(-1, 1) * shake * 22, rnd(-1, 1) * shake * 22);
+  // Kamerabild (gespiegelt) als Hintergrund
+  ctx.fillStyle = "#160b2e"; ctx.fillRect(-30, -30, W + 60, H + 60);
+  if (video.readyState >= 2) { const c = cover(); ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);
+    ctx.drawImage(video, c.ox, c.oy, c.vw * c.s, c.vh * c.s); ctx.restore();
+    ctx.fillStyle = mon.sick > 0 ? "rgba(40,70,10,.55)" : "rgba(35,15,80,.5)"; ctx.fillRect(-30, -30, W + 60, H + 60); }
+
+  for (const r of rings) { ctx.globalAlpha = Math.max(0, r.life); ctx.lineWidth = 14 * r.life + 2;
+    ctx.strokeStyle = r.red ? "#ff7847" : "#ffd23f"; ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, 7); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const it of items) { ctx.save(); ctx.translate(it.x, it.y); ctx.rotate(it.rot); ctx.font = `${it.size}px serif`; ctx.fillText(it.e, 0, 0); ctx.restore(); }
+
+  drawMonster(t, awake);
+
+  for (const p of parts) { ctx.globalAlpha = clamp(p.life * 2, 0, 1); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); }
+  ctx.textBaseline = "alphabetic";
+  for (const p of pops) { ctx.globalAlpha = clamp(p.life * 2, 0, 1); ctx.font = `800 ${Math.round(mon.R * .42)}px system-ui`;
+    ctx.lineWidth = 5; ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.strokeText(p.text, clamp(p.x, 80, W - 80), p.y); ctx.fillStyle = p.color; ctx.fillText(p.text, clamp(p.x, 80, W - 80), p.y); }
+  ctx.globalAlpha = 1;
+
+  if (!awake && state !== "start") { ctx.font = "700 18px system-ui"; ctx.fillStyle = "#fff"; ctx.textAlign = "center";
+    ctx.fillText("👋 Zeig mir deine Hand!", W / 2, H - 80); }
+}
+
+let prev = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (now - prev) / 1000 || 0); prev = now;
+  if (state === "start") return;
+  readHand(now); update(dt, now); draw(now);
+}
+
+/* ---------- Start ---------- */
+async function loadModel() {
+  let mod; try { mod = await import(LIB); } catch (e) { throw Object.assign(new Error(e.message), { name: "LibLoadError" }); }
+  const fileset = await mod.FilesetResolver.forVisionTasks(WASM);
+  const make = delegate => mod.HandLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: HAND_MODEL, delegate },
+    runningMode: "VIDEO", numHands: 1, minHandDetectionConfidence: .4, minHandPresenceConfidence: .4, minTrackingConfidence: .4 });
+  try { handLm = await make("GPU"); } catch (e) { console.warn("GPU nicht verfügbar, nutze CPU", e); handLm = await make("CPU"); }
+}
+$("startBtn").addEventListener("click", async () => {
+  const btn = $("startBtn"), note = $("note"); btn.disabled = true;
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+  try {
+    note.textContent = "Kamera wird geöffnet …";
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error(), { name: "NoMediaDevices" });
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }); }
+    catch (e) { if (e.name !== "OverconstrainedError") throw e; stream = await navigator.mediaDevices.getUserMedia({ video: true }); }
+    video.srcObject = stream; await video.play();
+    note.textContent = "Handerkennung wird geladen …";
+    await loadModel();
+    $("start").hidden = true; $("hud").hidden = false;
+    mon.x = W / 2; mon.y = H * .62; toWait();
+  } catch (e) {
+    console.error(e);
+    const embedded = window.self !== window.top;
+    note.textContent = embedded && (e.name === "NotAllowedError" || e.name === "NoMediaDevices")
+      ? "In dieser Vorschau ist die Kamera gesperrt. Öffne die Seite direkt im Browser (auf dem iPhone in Safari)."
+      : ({ LibLoadError: "Die Handerkennung konnte nicht geladen werden. Prüfe die Internetverbindung.",
+           NotAllowedError: "Der Kamerazugriff wurde abgelehnt. Erlaube die Kamera und versuche es erneut.",
+           NotFoundError: "Es wurde keine Kamera gefunden.",
+           NotReadableError: "Die Kamera wird gerade von einer anderen App verwendet.",
+           NoMediaDevices: "Dieser Browser erlaubt hier keinen Kamerazugriff (https nötig)." }[e.name]
+         || "Start fehlgeschlagen (" + e.name + "): " + (e.message || "unbekannter Fehler"));
+    note.style.opacity = 1;
+    if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+    btn.disabled = false; btn.textContent = "Nochmal versuchen";
+  }
+});
+
+window.addEventListener("resize", resize); resize(); hud();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
