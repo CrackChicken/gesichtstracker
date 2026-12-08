@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gesichtstracker – Hände weg vom Gesicht</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #181d24; --line: #2a323d; --text: #e8edf3; --muted: #8b97a6;
+    --ok: #3ddc97; --warn: #ff4d5e; --accent: #5aa9ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    transition: background-color .15s;
+  }
+  body.alarm { background: #3a0b12; }
+  main {
+    max-width: 1180px; margin: 0 auto; padding: 20px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px;
+  }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+  .status {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+    color: var(--muted); font-size: 13px;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .status.ok .dot { background: var(--ok); } .status.ok { color: var(--text); }
+  .status.warn .dot { background: var(--warn); } .status.warn { color: var(--text); border-color: var(--warn); }
+
+  .stage {
+    position: relative; background: #000; border-radius: 14px; overflow: hidden;
+    border: 2px solid var(--line); aspect-ratio: 4 / 3; transition: border-color .12s, box-shadow .12s;
+  }
+  body.alarm .stage { border-color: var(--warn); box-shadow: 0 0 0 6px rgba(255, 77, 94, .25); }
+  video, canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    transform: scaleX(-1); /* Spiegelbild */
+  }
+  .banner {
+    position: absolute; left: 50%; top: 18px; transform: translate(-50%, -20px);
+    background: var(--warn); color: #fff; font-weight: 700; font-size: 20px;
+    padding: 10px 20px; border-radius: 10px; opacity: 0; pointer-events: none;
+    transition: opacity .12s, transform .12s; white-space: nowrap;
+  }
+  body.alarm .banner { opacity: 1; transform: translate(-50%, 0); }
+  .overlay {
+    position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    background: rgba(15, 18, 22, .88); padding: 24px;
+  }
+  .overlay[hidden] { display: none; }
+  .overlay p { color: var(--muted); max-width: 420px; margin: 10px auto 18px; }
+  button {
+    font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 10px;
+    padding: 11px 20px; font-weight: 600; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 500; padding: 8px 14px; }
+  button:disabled { opacity: .5; cursor: default; }
+
+  aside { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stat b { display: block; font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  label.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; }
+  label.row small { display: block; color: var(--muted); font-size: 12px; }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .log { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; font-size: 13px; }
+  .log li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .log li:first-child { border-top: 0; }
+  .log time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); font-size: 13px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Gesichtstracker</h1>
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">Nicht gestartet</span></div>
+  </header>
+
+  <section>
+    <div class="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="canvas"></canvas>
+      <div class="banner">✋ Hände weg vom Gesicht!</div>
+      <div class="overlay" id="overlay">
+        <div>
+          <h2 style="margin:0;font-size:22px">Ich behalte dich im Auge</h2>
+          <p id="overlayText">Der Tracker beobachtet dich über die Webcam und warnt, sobald eine Hand dein Gesicht berührt. Das Bild wird nur lokal im Browser ausgewertet und nirgendwohin gesendet.</p>
+          <button id="startBtn">Kamera starten</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>Statistik</h2>
+      <div class="stats">
+        <div class="stat"><b id="count">0</b><span>Berührungen heute</span></div>
+        <div class="stat"><b id="since">–</b><span>seit letzter Berührung</span></div>
+        <div class="stat"><b id="session">0</b><span>in dieser Sitzung</span></div>
+        <div class="stat"><b id="record">–</b><span>längste Pause</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Einstellungen</h2>
+      <label class="row"><span>Warnton</span><input type="checkbox" id="optSound" checked></label>
+      <label class="row"><span>Benachrichtigung<small>auch wenn das Fenster im Hintergrund ist</small></span><input type="checkbox" id="optNotify"></label>
+      <label class="row"><span>Tiefenfilter<small>ignoriert Hände, die deutlich vor dem Gesicht sind</small></span><input type="checkbox" id="optDepth" checked></label>
+      <label class="row"><span>Skelett anzeigen</span><input type="checkbox" id="optDraw" checked></label>
+      <label class="row" style="display:block">
+        <span>Empfindlichkeit <small id="marginLabel"></small></span>
+        <input type="range" id="optMargin" min="-10" max="40" value="8">
+      </label>
+    </div>
+
+    <div class="card">
+      <h2>Verlauf</h2>
+      <ul class="log" id="log"></ul>
+      <div class="empty" id="logEmpty">Noch keine Berührungen – weiter so!</div>
+      <div class="actions"><button class="ghost" id="resetBtn">Zurücksetzen</button></div>
+    </div>
+  </aside>
+
+  <footer>Erkennung mit MediaPipe (Gesichts- und Hand-Landmarks). Lass das Fenster sichtbar – im Hintergrund drosseln Browser die Auswertung.</footer>
+</main>
+
+<script>
+const LIB = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+let FaceLandmarker, HandLandmarker, FilesetResolver;
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const FACE_MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+// Umriss des Gesichts (Reihenfolge = geschlossener Ring im Face-Mesh)
+const FACE_OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+const ZONES = [["Stirn",10],["Stirn",151],["Nase",1],["Mund",13],["Kinn",152],["Auge",159],["Auge",386],["Wange",50],["Wange",280],["Schläfe",127],["Schläfe",356]];
+const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+const HOLD_MS = 250;        // so lange muss die Berührung anhalten, bevor gewarnt wird
+const RELEASE_MS = 600;     // so lange ohne Berührung, bis der Alarm endet
+const FACE_MEMORY_MS = 1500; // Gesicht merken, wenn die Hand es verdeckt
+
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
+
+let faceLm, handLm, audioCtx;
+let lastFace = null, lastFaceAt = 0, lastTs = 0;
+let touchSince = 0, lastTouchAt = 0, alarm = false, lastBeep = 0;
+let sessionCount = 0, lastTouchEnd = Date.now(), startedAt = 0, running = false;
+
+/* ---------- Speicher ---------- */
+const todayKey = () => "facetouch:" + new Date().toISOString().slice(0, 10);
+function load() { try { return JSON.parse(localStorage.getItem(todayKey())) || { n: 0, log: [], rec: 0 }; } catch { return { n: 0, log: [], rec: 0 }; } }
+function save() { try { localStorage.setItem(todayKey(), JSON.stringify(store)); } catch {} }
+let store = load();
+
+/* ---------- UI ---------- */
+function setStatus(text, cls = "") { $("statusText").textContent = text; $("status").className = "status " + cls; }
+function fmtDur(ms) {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  return Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " m";
+}
+function renderStats() {
+  $("count").textContent = store.n;
+  $("session").textContent = sessionCount;
+  $("record").textContent = store.rec ? fmtDur(store.rec) : "–";
+  const log = $("log"); log.textContent = "";
+  for (const e of store.log.slice(-50).reverse()) {
+    const li = document.createElement("li"), t = document.createElement("time"), z = document.createElement("span");
+    t.textContent = new Date(e.t).toLocaleTimeString("de-DE"); z.textContent = e.z;
+    li.append(z, t); log.append(li);
+  }
+  $("logEmpty").hidden = store.log.length > 0;
+}
+function renderMargin() {
+  const v = +$("optMargin").value;
+  $("marginLabel").textContent = v <= 0 ? "– nur direkte Berührung" : v < 20 ? "– normal" : "– warnt schon bei Annäherung";
+}
+setInterval(() => { if (running) $("since").textContent = alarm ? "jetzt!" : fmtDur(Date.now() - lastTouchEnd); }, 500);
+
+$("optMargin").addEventListener("input", renderMargin);
+$("resetBtn").addEventListener("click", () => { store = { n: 0, log: [], rec: 0 }; sessionCount = 0; save(); renderStats(); });
+$("optNotify").addEventListener("change", async e => {
+  if (!e.target.checked) return;
+  if (!("Notification" in window)) { e.target.checked = false; return; }
+  const p = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+  if (p !== "granted") e.target.checked = false;
+});
+
+/* ---------- Warnung ---------- */
+function beep() {
+  if (!$("optSound").checked || !audioCtx) return;
+  const t = audioCtx.currentTime;
+  for (const [f, o] of [[880, 0], [660, .13]]) {
+    const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+    osc.type = "square"; osc.frequency.value = f;
+    g.gain.setValueAtTime(.0001, t + o);
+    g.gain.exponentialRampToValueAtTime(.18, t + o + .01);
+    g.gain.exponentialRampToValueAtTime(.0001, t + o + .12);
+    osc.connect(g).connect(audioCtx.destination);
+    osc.start(t + o); osc.stop(t + o + .13);
+  }
+}
+function startAlarm(zone) {
+  alarm = true;
+  document.body.classList.add("alarm");
+  setStatus("Hand im Gesicht: " + zone, "warn");
+  const pause = Date.now() - lastTouchEnd;
+  if (sessionCount > 0 || Date.now() - startedAt > 10000) store.rec = Math.max(store.rec || 0, pause);
+  store.n++; sessionCount++;
+  store.log.push({ t: Date.now(), z: zone });
+  if (store.log.length > 200) store.log.shift();
+  save(); renderStats();
+  if ($("optNotify").checked && document.hidden && Notification.permission === "granted") {
+    try { new Notification("Hände weg vom Gesicht!", { body: "Berührung erkannt: " + zone, tag: "facetouch" }); } catch {}
+  }
+}
+function stopAlarm() {
+  alarm = false; lastTouchEnd = Date.now();
+  document.body.classList.remove("alarm");
+  setStatus("Beobachte …", "ok");
+}
+
+/* ---------- Geometrie ---------- */
+function inPolygon(p, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function buildFace(lms, w, h) {
+  const px = i => ({ x: lms[i].x * w, y: lms[i].y * h });
+  const oval = FACE_OVAL.map(px);
+  const c = oval.reduce((s, p) => ({ x: s.x + p.x / oval.length, y: s.y + p.y / oval.length }), { x: 0, y: 0 });
+  return {
+    oval, c,
+    size: Math.max(dist(px(234), px(454)), dist(px(10), px(152)) * .8),
+    zones: ZONES.map(([name, i]) => ({ name, p: px(i) })),
+  };
+}
+
+/** Prüft, ob eine Hand das Gesicht berührt. Liefert die Zone oder null. */
+function checkTouch(face, hands, w, h) {
+  const k = 1 + (+$("optMargin").value) / 100;
+  const poly = face.oval.map(p => ({ x: face.c.x + (p.x - face.c.x) * k, y: face.c.y + (p.y - face.c.y) * k }));
+  let best = null;
+  for (const lms of hands) {
+    const pts = lms.map(p => ({ x: p.x * w, y: p.y * h }));
+    // Tiefenfilter: wirkt die Hand viel größer als das Gesicht, ist sie näher an der Kamera als am Gesicht
+    if ($("optDepth").checked) {
+      const palm = Math.max(dist(pts[0], pts[9]), dist(pts[5], pts[17]) * 1.2);
+      if (palm / face.size > 1.15) continue;
+    }
+    for (const p of pts) {
+      if (!inPolygon(p, poly)) continue;
+      const d = dist(p, face.c);
+      if (!best || d < best.d) best = { d, p };
+    }
+  }
+  if (!best) return { zone: null, poly };
+  let zone = "Gesicht", zd = Infinity;
+  for (const z of face.zones) { const d = dist(best.p, z.p); if (d < zd) { zd = d; zone = z.name; } }
+  return { zone, poly };
+}
+
+/* ---------- Zeichnen ---------- */
+function draw(face, poly, hands, w, h, touching) {
+  ctx.clearRect(0, 0, w, h);
+  if (!$("optDraw").checked) return;
+  const lw = Math.max(2, w / 320);
+  if (face && poly) {
+    ctx.beginPath();
+    poly.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.closePath();
+    ctx.lineWidth = lw; ctx.setLineDash([lw * 3, lw * 3]);
+    ctx.strokeStyle = touching ? "#ff4d5e" : "#3ddc97";
+    ctx.fillStyle = touching ? "rgba(255,77,94,.22)" : "rgba(61,220,151,.08)";
+    ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (const lms of hands) {
+    const pts = lms.map(p => ({ x: p.x * w, y: p.y * h }));
+    ctx.strokeStyle = "#5aa9ff"; ctx.lineWidth = lw;
+    ctx.beginPath();
+    for (const [a, b] of HAND_BONES) { ctx.moveTo(pts[a].x, pts[a].y); ctx.lineTo(pts[b].x, pts[b].y); }
+    ctx.stroke();
+    ctx.fillStyle = "#fff";
+    for (const p of pts) { ctx.beginPath(); ctx.arc(p.x, p.y, lw * 1.2, 0, 7); ctx.fill(); }
+  }
+}
+
+/* ---------- Hauptschleife ---------- */
+function tick() {
+  if (!running) return;
+  schedule();
+  if (video.readyState < 2 || !video.videoWidth) return;
+  const w = video.videoWidth, h = video.videoHeight;
+  if (canvas.width !== w) { canvas.width = w; canvas.height = h; }
+  const ts = Math.max(performance.now(), lastTs + 1); lastTs = ts;
+  const now = Date.now();
+
+  let fr, hr;
+  try { fr = faceLm.detectForVideo(video, ts); hr = handLm.detectForVideo(video, ts); }
+  catch (e) { console.error(e); return; }
+
+  if (fr.faceLandmarks?.length) { lastFace = buildFace(fr.faceLandmarks[0], w, h); lastFaceAt = now; }
+  const face = lastFace && now - lastFaceAt < FACE_MEMORY_MS ? lastFace : null;
+  const hands = hr.landmarks || [];
+
+  let zone = null, poly = null;
+  if (face) ({ zone, poly } = checkTouch(face, hands, w, h));
+
+  if (zone) {
+    if (!touchSince) touchSince = now;
+    lastTouchAt = now;
+    if (!alarm && now - touchSince >= HOLD_MS) startAlarm(zone);
+  } else {
+    if (now - lastTouchAt > 150) touchSince = 0;
+    if (alarm && now - lastTouchAt > RELEASE_MS) stopAlarm();
+  }
+  if (alarm && now - lastBeep > 700) { beep(); lastBeep = now; }
+  if (!alarm) setStatus(face ? "Beobachte …" : "Kein Gesicht im Bild", face ? "ok" : "");
+
+  draw(face, poly, hands, w, h, !!zone);
+}
+// Im Vordergrund pro Bild, im Hintergrund per Timer (rAF pausiert dort)
+function schedule() { document.hidden ? setTimeout(tick, 400) : requestAnimationFrame(tick); }
+document.addEventListener("visibilitychange", () => { if (running && document.hidden) setTimeout(tick, 400); });
+
+/* ---------- Start ---------- */
+async function createModels() {
+  try {
+    ({ FaceLandmarker, HandLandmarker, FilesetResolver } = await import(LIB));
+  } catch (e) { throw Object.assign(new Error(e.message), { name: "LibLoadError" }); }
+  const fileset = await FilesetResolver.forVisionTasks(WASM);
+  const make = async delegate => [
+    await FaceLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: FACE_MODEL, delegate }, runningMode: "VIDEO", numFaces: 1 }),
+    await HandLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: HAND_MODEL, delegate }, runningMode: "VIDEO", numHands: 2, minHandDetectionConfidence: .4, minTrackingConfidence: .4 }),
+  ];
+  try { [faceLm, handLm] = await make("GPU"); }
+  catch (e) { console.warn("GPU nicht verfügbar, nutze CPU", e); [faceLm, handLm] = await make("CPU"); }
+}
+
+$("startBtn").addEventListener("click", async () => {
+  const btn = $("startBtn"), txt = $("overlayText");
+  btn.disabled = true;
+  try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch {}
+  try {
+    txt.textContent = "Kamera wird geöffnet …";
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: "NoMediaDevices" });
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }, audio: false }); }
+    catch (e) { if (e.name !== "OverconstrainedError") throw e; stream = await navigator.mediaDevices.getUserMedia({ video: true }); }
+    video.srcObject = stream;
+    await video.play();
+    txt.textContent = "Erkennungsmodelle werden geladen …";
+    setStatus("Lade Modelle …");
+    await createModels();
+    $("overlay").hidden = true;
+    running = true; startedAt = lastTouchEnd = Date.now();
+    setStatus("Beobachte …", "ok");
+    schedule();
+  } catch (e) {
+    console.error(e);
+    const embedded = window.self !== window.top;
+    const msg = embedded && (e.name === "NotAllowedError" || e.name === "NoMediaDevices")
+      ? "In dieser Vorschau ist die Kamera gesperrt. Lade die Datei herunter und öffne sie direkt in Chrome, Edge oder Firefox (Doppelklick auf index.html)."
+      : {
+      LibLoadError: "Die Erkennungsbibliothek konnte nicht geladen werden. Prüfe die Internetverbindung oder einen Werbe-/Skriptblocker (cdn.jsdelivr.net muss erreichbar sein).",
+      NotAllowedError: "Der Kamerazugriff wurde abgelehnt. Erlaube die Kamera über das Schloss-/Kamerasymbol in der Adressleiste (und in den Datenschutz-Einstellungen des Betriebssystems) und versuche es erneut.",
+      NotFoundError: "Es wurde keine Kamera gefunden.",
+      NotReadableError: "Die Kamera wird gerade von einem anderen Programm verwendet.",
+      NoMediaDevices: "Dieser Browser erlaubt hier keinen Kamerazugriff. Öffne die Seite über http://localhost oder https.",
+    }[e.name] || "Start fehlgeschlagen (" + e.name + "): " + (e.message || "unbekannter Fehler") + ". Für das Laden der Modelle wird eine Internetverbindung benötigt.";
+    txt.textContent = msg; setStatus("Fehler");
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    btn.disabled = false; btn.textContent = "Erneut versuchen";
+  }
+});
+
+renderStats(); renderMargin();
+</script>
+</body>
+</html>
